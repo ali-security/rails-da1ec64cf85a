@@ -1,0 +1,65 @@
+# Seal: Rails runs its test suite on Buildkite, not GitHub Actions. This
+# workflow runs the Action View suite on the fork and builds the actionview
+# gem the way tools/releaser does (gem build actionview.gemspec).
+name: seal-build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      test-files:
+        description: "Space-separated test files relative to actionview/ (empty runs the full suite)"
+        required: false
+        default: ""
+
+jobs:
+  actionview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # No 3.1 leg (actionview 7.2's minimum): the repo Gemfile.lock's
+        # sass-embedded 1.77.4 (ungrouped dartsass-rails) fails to build on 3.1.
+        ruby: ["3.2", "3.3", "3.4"]
+    container: ruby:${{ matrix.ruby }}-bookworm
+    env:
+      BUNDLE_WITHOUT: "db:job:cable:storage:doc:rubocop:mdl:lint"
+      BUNDLE_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libsqlite3-dev libyaml-dev
+
+      - name: Bundle install
+        run: |
+          gem install bundler -v 2.5.4
+          bundle _2.5.4_ install
+
+      - name: Test Action View
+        working-directory: actionview
+        env:
+          TEST_FILES: ${{ inputs.test-files }}
+        run: |
+          if [ -n "$TEST_FILES" ]; then
+            bundle _2.5.4_ exec ruby -w -Itest -e 'ARGV.each { |f| require File.expand_path(f) }' $TEST_FILES
+          else
+            bundle _2.5.4_ exec rake test
+          fi
+
+      - name: Build gem
+        if: ${{ matrix.ruby == '3.3' }}
+        working-directory: actionview
+        run: gem build actionview.gemspec
+
+      - name: Upload gem
+        if: ${{ matrix.ruby == '3.3' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: actionview-gem
+          path: actionview/actionview-*.gem
+          if-no-files-found: error
