@@ -1,5 +1,6 @@
 # Seal: Rails runs its test suite on Buildkite, not GitHub Actions. This
-# workflow runs the Action View suite on the fork and builds the actionview
+# workflow runs the Action View suite on the fork (rake test on every Ruby,
+# plus test:isolated as upstream's Buildkite does) and builds the actionview
 # gem the way tools/releaser does (gem build actionview.gemspec).
 name: seal-build
 
@@ -20,9 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # No 3.1 leg (actionview 7.2's minimum): the repo Gemfile.lock's
-        # sass-embedded 1.77.4 (ungrouped dartsass-rails) fails to build on 3.1.
-        ruby: ["3.2", "3.3", "3.4"]
+        # Rubies actionview 7.2 supports (>= 3.1).
+        ruby: ["3.1", "3.2", "3.3", "3.4"]
     container: ruby:${{ matrix.ruby }}-bookworm
     env:
       BUNDLE_WITHOUT: "db:job:cable:storage:doc:rubocop:mdl:lint"
@@ -35,8 +35,12 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends libsqlite3-dev libyaml-dev
 
+      # The repo Gemfile.lock's sass-embedded 1.77.4 (from the ungrouped dartsass-rails,
+      # which Action View doesn't use) needs Ruby >= 3.2, so the 3.1 leg drops it from the
+      # repo's dev Gemfile and Bundler re-resolves; actionview.gemspec is untouched.
       - name: Bundle install
         run: |
+          if [ "${{ matrix.ruby }}" = "3.1" ]; then sed -i '/^gem "dartsass-rails"/d' Gemfile; fi
           gem install bundler -v 2.5.4
           bundle _2.5.4_ install
 
@@ -50,6 +54,11 @@ jobs:
           else
             bundle _2.5.4_ exec rake test
           fi
+
+      - name: Test Action View (isolated)
+        if: ${{ inputs.test-files == '' && matrix.ruby == '3.3' }}
+        working-directory: actionview
+        run: bundle _2.5.4_ exec rake test:isolated
 
       - name: Build gem
         if: ${{ matrix.ruby == '3.3' }}
